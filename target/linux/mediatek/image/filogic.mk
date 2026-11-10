@@ -3581,6 +3581,25 @@ endif
 endef
 TARGET_DEVICES += xiaomi_mi-router-wr30u-stock
 
+define Device/xiaomi_mi-router-wr30u-112m
+  DEVICE_VENDOR := Xiaomi
+  DEVICE_MODEL := Mi Router WR30U
+  DEVICE_VARIANT := (112M UBI layout)
+  DEVICE_DTS := mt7981b-xiaomi-mi-router-wr30u-112m
+  DEVICE_DTS_DIR := ../dts
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 114688k
+  KERNEL_IN_UBI := 1
+  SUPPORTED_DEVICES += xiaomi,mi-router-wr30u
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += xiaomi_mi-router-wr30u-112m
+
 define Device/xiaomi_mi-router-wr30u-ubootmod
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := Mi Router WR30U (OpenWrt U-Boot layout)
