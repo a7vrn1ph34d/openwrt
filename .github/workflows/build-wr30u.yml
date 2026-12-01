@@ -1,0 +1,102 @@
+# 小米 WR30U（第三方 U-Boot、112M 单 UBI 布局）官方 OpenWrt 固件编译。
+# 源码 = 官方签名标签 v25.12.6 + 本分支 4 个布局补丁；配置与校验脚本在 wr30u/。
+# 触发：手动（Actions 页面 Run workflow），或推送到本分支（只改文档不触发）。产物发到 Release 草稿，人工核对后再发布。
+name: Build WR30U 112M
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [wr30u-112m]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-wr30u
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      WR30U_DL: ${{ github.workspace }}/../dl
+      WR30U_OPENWRT: ${{ github.workspace }}
+      WR30U_VERSIONS: ${{ github.workspace }}/wr30u/versions.env
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3-setuptools python3-pyelftools python3-dev rsync swig unzip zlib1g-dev \
+            file wget curl zstd libelf-dev gnupg
+
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 50
+
+      - name: Verify source origin and fetch official files
+        run: bash wr30u/fetch-official.sh "$WR30U_DL"
+
+      - name: Feeds (pinned by the official tag)
+        run: |
+          ./scripts/feeds update -a > feeds-update.log 2>&1 || { tail -30 feeds-update.log; exit 1; }
+          ./scripts/feeds install -a > feeds-install.log 2>&1 || { tail -30 feeds-install.log; exit 1; }
+          for f in packages luci routing telephony video; do
+            want=$(sed -n "s/^src-git $f .*\^\([0-9a-f]\{40\}\)$/\1/p" feeds.conf.default)
+            got=$(git -C "feeds/$f" rev-parse HEAD)
+            [ "$want" = "$got" ] || { echo "feed $f 在 $got，应为 $want"; exit 1; }
+          done
+          echo "feeds 与官方标签固定的提交一致"
+
+      - name: Configure
+        run: |
+          cp wr30u/wr30u-112m.config .config
+          make defconfig > /dev/null
+          grep -q '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-wr30u-112m=y' .config
+
+      - name: Download sources
+        run: |
+          make -j1 tools/flock/compile > /dev/null
+          make -j"$(nproc)" download || make -j1 V=s download
+
+      - name: Compile
+        run: |
+          start=$(date +%s)
+          if ! make -j"$(nproc)" V=s > compile.log 2>&1; then
+            grep -E "^make\[[0-9]+\]: \*\*\* |ERROR: package/" compile.log | grep -v "Waiting for unfinished" | head -20
+            grep -n -E "error:|Error [0-9]|No such file|undefined reference|cannot find" compile.log | tail -25
+            exit 1
+          fi
+          echo "编译用时 $(( ($(date +%s)-start)/60 )) 分钟"
+          df -h /
+
+      - name: Verify image
+        run: python3 wr30u/verify_image.py
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd bin/targets/mediatek/filogic
+          grep -F "wr30u-112m" sha256sums > sha256sums-wr30u-112m
+          ver=$(sed -n 's/^OPENWRT_VERSION=//p' "$WR30U_VERSIONS")
+          tag="wr30u-112m-$ver-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" \
+            --title "WR30U 112M · OpenWrt $ver · $(date -u +%F)" \
+            --notes "官方 v$ver 标签 + 112M 布局补丁（源码 $GITHUB_SHA），由 GitHub Actions 编译，已通过 wr30u/verify_image.py 校验。刷机前在本机核对 sha256。" \
+            $(ls *wr30u-112m*.bin *wr30u-112m*.manifest 2>/dev/null) sha256sums-wr30u-112m
+
+      - name: Upload logs on failure
+        if: failure()
+        run: |
+          mkdir -p /tmp/logs && cp -f compile.log feeds-*.log /tmp/logs/ 2>/dev/null || true
+          tail -60 compile.log 2>/dev/null || true
